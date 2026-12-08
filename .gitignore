@@ -1,0 +1,19 @@
+# 本地配置（SDK 路径、API key、天气位置——绝不提交）
+local.properties
+
+# Gradle / 构建产物
+.gradle/
+.kotlin/
+build/
+app/build/
+
+# IDE
+.idea/
+*.iml
+.DS_Store
+
+# 本地截图（含个人桌面/壁纸）
+*.png
+
+# Claude Code 本地会话
+.claude/
