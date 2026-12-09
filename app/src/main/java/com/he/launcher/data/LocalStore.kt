@@ -84,6 +84,16 @@ class LocalStore(context: Context) {
         get() = sp.getInt(KEY_APP_WIDGET_ID, -1)
         set(value) = sp.edit().putInt(KEY_APP_WIDGET_ID, value).apply()
 
+    /** 已绑定的 NextTodo「日程」小组件 ID，-1 表示未添加。 */
+    var agendaWidgetId: Int
+        get() = sp.getInt(KEY_AGENDA_WIDGET_ID, -1)
+        set(value) = sp.edit().putInt(KEY_AGENDA_WIDGET_ID, value).apply()
+
+    /** 用户在设置里移除过日程组件后不再自动绑回。 */
+    var agendaWidgetDismissed: Boolean
+        get() = sp.getBoolean(KEY_AGENDA_WIDGET_DISMISSED, false)
+        set(value) = sp.edit().putBoolean(KEY_AGENDA_WIDGET_DISMISSED, value).apply()
+
     /** 选中的第三方图标包，null 表示系统默认图标。 */
     var iconPack: String?
         get() = sp.getString(KEY_ICON_PACK, null)
@@ -143,6 +153,8 @@ class LocalStore(context: Context) {
         const val KEY_LAST_SYNC = "last_sync_at"
         const val KEY_WIDGET_HOST_ID = "widget_host_id"
         const val KEY_APP_WIDGET_ID = "app_widget_id"
+        const val KEY_AGENDA_WIDGET_ID = "agenda_widget_id"
+        const val KEY_AGENDA_WIDGET_DISMISSED = "agenda_widget_dismissed"
         const val KEY_ICON_PACK = "icon_pack"
         const val KEY_LAUNCH_STATS = "launch_stats"
     }

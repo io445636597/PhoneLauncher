@@ -66,8 +66,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
-private val DrawerMuted = Color(0xFF9AA7B4)
-private val DrawerFaint = Color(0xFF66727E)
 
 /**
  * 抽屉标签不做模糊阴影：玻璃板本身有 frost 保证对比度，
@@ -97,6 +95,7 @@ fun AppDrawer(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val palette = LocalWallpaperPalette.current
 
     val drawerPager = rememberPagerState(initialPage = 0) { CategoryTitles.size }
 
@@ -143,7 +142,7 @@ fun AppDrawer(
                     ) {
                         Text(
                             "全部应用",
-                            color = Color.White,
+                            color = palette.foreground,
                             fontSize = 22.sp,
                             fontWeight = FontWeight.Medium,
                         )
@@ -154,7 +153,7 @@ fun AppDrawer(
                             } else {
                                 "${controller.apps.size} 个"
                             },
-                            color = DrawerFaint,
+                            color = palette.faint,
                             fontSize = 13.sp,
                         )
                         IconButton(
@@ -164,7 +163,7 @@ fun AppDrawer(
                             Icon(
                                 painter = painterResource(R.drawable.ic_settings),
                                 contentDescription = "设置",
-                                tint = Color.White.copy(alpha = 0.82f),
+                                tint = palette.icon,
                                 modifier = Modifier.size(19.dp),
                             )
                         }
@@ -183,7 +182,7 @@ fun AppDrawer(
     
                     controller.apps.isEmpty() -> {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text("未找到可启动的应用", color = DrawerMuted, fontSize = 14.sp)
+                            Text("未找到可启动的应用", color = palette.muted, fontSize = 14.sp)
                         }
                     }
     
@@ -204,7 +203,7 @@ fun AppDrawer(
                                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                     Text(
                                         CategoryEmptyHints.getOrElse(page) { "" },
-                                        color = DrawerMuted,
+                                        color = palette.muted,
                                         fontSize = 13.sp,
                                     )
                                 }
@@ -252,6 +251,7 @@ fun AppDrawer(
 
 @Composable
 private fun CategoryTabs(pagerState: PagerState, scope: CoroutineScope) {
+    val palette = LocalWallpaperPalette.current
     val pill = RoundedCornerShape(50)
     // Nova 式跟手：高亮程度连续跟随横滑进度，翻页过程中就能看到相邻标签在渐变
     val page = pagerState.currentPage + pagerState.currentPageOffsetFraction
@@ -302,7 +302,7 @@ private fun CategoryTabs(pagerState: PagerState, scope: CoroutineScope) {
             ) {
                 Text(
                     title,
-                    color = lerp(DrawerMuted, Color.White, focus),
+                    color = lerp(palette.muted, palette.foreground, focus),
                     fontSize = 14.sp,
                     fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
                     style = DrawerLabelStyle,
@@ -331,6 +331,7 @@ private fun AppTile(
         if (icon == null) icon = controller.loadIcon(entry)
     }
     val haptics = LocalHapticFeedback.current
+    val palette = LocalWallpaperPalette.current
     // 只保存坐标引用，长按开始那一刻才做 positionInRoot 换算；
     // 之前每帧对每个格子做换算，滑动时每秒四千多次，是横滑卡顿的根因
     val coordinates = remember { arrayOfNulls<LayoutCoordinates>(1) }
@@ -398,7 +399,7 @@ private fun AppTile(
         Spacer(Modifier.height(3.dp))
         Text(
             text = entry.label,
-            color = Color(0xFFE6EDF5),
+            color = palette.foreground.copy(alpha = 0.92f),
             fontSize = 11.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

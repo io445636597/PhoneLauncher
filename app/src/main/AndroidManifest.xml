@@ -21,6 +21,11 @@
         <!-- -1 屏快捷条需要判断微信 / 支付宝是否安装并拉起具体页面 -->
         <package android:name="com.tencent.mm" />
         <package android:name="com.eg.android.AlipayGphone" />
+        <!-- -1 屏日程小组件与左滑「快速添加」 -->
+        <package android:name="cn.juniexd.nexttodo" />
+        <!-- 主屏手势：记账鸭快速记账 / 阅读R 最后阅读 -->
+        <package android:name="com.denglin.duck" />
+        <package android:name="io.legado.app.refgd" />
     </queries>
 
     <application

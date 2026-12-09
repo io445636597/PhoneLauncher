@@ -95,6 +95,18 @@ fun SettingsScreen(controller: LauncherController, onBack: () -> Unit) {
         }
     }
 
+    val bindAgendaLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val id = result.data?.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, -1) ?: -1
+        if (result.resultCode == Activity.RESULT_OK && id > 0) {
+            controller.confirmAgendaWidget(id)
+        } else {
+            controller.cancelWidgetSetup(id)
+            Toast.makeText(context, "未添加日程组件", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     Box(
         Modifier
             .fillMaxSize()
@@ -328,6 +340,58 @@ fun SettingsScreen(controller: LauncherController, onBack: () -> Unit) {
                         shape = RoundedCornerShape(12.dp),
                     ) {
                         Text("添加网易云音乐 4×2", fontSize = 13.sp)
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            SettingsCard("日程组件") {
+                if (controller.agendaWidgetId > 0) {
+                    Text(
+                        "NextTodo「日程」4×2 已显示在 -1 屏快捷条上方。",
+                        color = Faint,
+                        fontSize = 12.sp,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = { controller.removeAgendaWidget() },
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Text("移除日程组件", fontSize = 13.sp)
+                    }
+                } else {
+                    Text(
+                        "把 NextTodo 的「日程」4×2 小组件放到 -1 屏快捷条上方。",
+                        color = Faint,
+                        fontSize = 12.sp,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = {
+                            when (val setup = controller.prepareAgendaWidget()) {
+                                is WidgetSetup.Bound -> Unit
+                                is WidgetSetup.NeedsApproval -> runCatching {
+                                    bindAgendaLauncher.launch(setup.intent)
+                                }.onFailure {
+                                    controller.cancelWidgetSetup(setup.widgetId)
+                                    Toast.makeText(
+                                        context,
+                                        "无法打开小组件授权页",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+
+                                WidgetSetup.Unavailable -> Toast.makeText(
+                                    context,
+                                    "未找到 NextTodo 日程小组件，请确认已安装",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Text("添加日程组件", fontSize = 13.sp)
                     }
                 }
             }

@@ -16,27 +16,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** 玻璃条内部只用白色单色图标与白色标签，颜色全部来自背后的模糊壁纸。 */
-private val BarIconTint = Color.White.copy(alpha = 0.94f)
-private val BarLabelColor = Color.White.copy(alpha = 0.86f)
-private val BarTextShadow = TextStyle(
-    shadow = Shadow(
-        color = Color.Black.copy(alpha = 0.32f),
-        offset = Offset.Zero,
-        blurRadius = 8f,
-    )
-)
-
+/**
+ * 玻璃条内部只用单色图标与标签，颜色跟随壁纸明暗：
+ * 暗壁纸用白、亮壁纸用黑，阴影反向保证中间调也能看清。
+ */
 private data class QuickActionSpec(
     val action: QuickAction,
     val label: String,
@@ -88,6 +77,7 @@ private fun QuickActionItem(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val palette = LocalWallpaperPalette.current
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(22.dp))
@@ -98,19 +88,19 @@ private fun QuickActionItem(
         Icon(
             painter = painterResource(spec.iconRes),
             contentDescription = null,
-            tint = BarIconTint,
+            tint = palette.icon,
             modifier = Modifier.size(24.dp),
         )
         Spacer(Modifier.height(6.dp))
         Text(
             text = spec.label,
-            color = BarLabelColor,
+            color = palette.foreground.copy(alpha = 0.86f),
             fontSize = 10.sp,
             lineHeight = 12.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            style = BarTextShadow,
+            style = palette.labelStyle,
         )
     }
 }

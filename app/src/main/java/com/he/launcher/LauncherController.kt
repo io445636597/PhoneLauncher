@@ -6,7 +6,9 @@ import android.app.usage.UsageStatsManager
 import android.appwidget.AppWidgetHost
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
+import android.content.ComponentName
 import android.content.Context
+import android.content.pm.LauncherApps
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
@@ -75,6 +77,10 @@ class LauncherController(context: Context) {
     var appWidgetId by mutableStateOf(store.appWidgetId)
         private set
 
+    /** -1 屏快捷条上方的 NextTodo「日程」4×2 小组件。 */
+    var agendaWidgetId by mutableStateOf(store.agendaWidgetId)
+        private set
+
     private val engine = SyncEngine(store)
     private val appRepository = AppRepository(appContext)
     private val weatherRepository = WeatherRepository()
@@ -99,6 +105,16 @@ class LauncherController(context: Context) {
                 runCatching { widgetHost.deleteAppWidgetId(appWidgetId) }
                 appWidgetId = -1
                 store.appWidgetId = -1
+            }
+        }
+        if (agendaWidgetId > 0) {
+            val info = runCatching {
+                AppWidgetManager.getInstance(appContext).getAppWidgetInfo(agendaWidgetId)
+            }
+            if (info.isSuccess && info.getOrNull() == null) {
+                runCatching { widgetHost.deleteAppWidgetId(agendaWidgetId) }
+                agendaWidgetId = -1
+                store.agendaWidgetId = -1
             }
         }
     }
@@ -207,9 +223,15 @@ class LauncherController(context: Context) {
         val sharp: ImageBitmap,
         val medium: ImageBitmap,
         val heavy: ImageBitmap,
+        /** 壁纸平均感知明度（0=纯黑，1=纯白），决定前景用白字还是黑字。 */
+        val averageBrightness: Float,
     )
 
     var wallpaperLayers by mutableStateOf<WallpaperLayers?>(null)
+        private set
+
+    /** 壁纸偏暗 → 白字；偏亮 → 黑字。 */
+    var wallpaperIsDark by mutableStateOf(true)
         private set
     private var wallpaperId = -1
     private var wallpaperJob: Job? = null
@@ -227,6 +249,7 @@ class LauncherController(context: Context) {
             }
             if (layers != null) {
                 wallpaperLayers = layers
+                wallpaperIsDark = layers.averageBrightness < 0.5f
                 wallpaperId = id
             }
         }
@@ -243,7 +266,22 @@ class LauncherController(context: Context) {
             sharp = sharp.asImageBitmap(),
             medium = blurBitmap(small, 6).asImageBitmap(),
             heavy = blurBitmap(small, 20).asImageBitmap(),
+            averageBrightness = averageBrightness(sharp),
         )
+    }
+
+    /** 缩小到 16×16 后取感知明度平均，避免逐像素扫整张原图。 */
+    private fun averageBrightness(src: Bitmap): Float {
+        val scaled = Bitmap.createScaledBitmap(src, 16, 16, true)
+        val pixels = IntArray(16 * 16)
+        scaled.getPixels(pixels, 0, 16, 0, 0, 16, 16)
+        var sum = 0f
+        for (p in pixels) {
+            sum += (0.299f * android.graphics.Color.red(p) +
+                0.587f * android.graphics.Color.green(p) +
+                0.114f * android.graphics.Color.blue(p)) / 255f
+        }
+        return sum / pixels.size
     }
 
     /** 三次可分离盒式模糊近似高斯；只在小图上跑一次。 */
@@ -368,6 +406,90 @@ class LauncherController(context: Context) {
                 Toast.makeText(appContext, outcome.hint, Toast.LENGTH_LONG).show()
             is QuickActionOutcome.AppMissing ->
                 Toast.makeText(appContext, "未安装${outcome.appName}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /**
+     * 主界面左滑：直接点开 NextTodo 的「快速添加」快捷方式。
+     *
+     * 桌面快捷方式本质是一条 VIEW Intent，目标是 QuickAddActivity；
+     * 入口失效时退回普通启动入口。
+     */
+    fun openNextTodoQuickAdd() {
+        val quickAdd = Intent(Intent.ACTION_VIEW)
+            .setComponent(ComponentName(NEXT_TODO_PACKAGE, "$NEXT_TODO_PACKAGE.QuickAddActivity"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (runCatching { appContext.startActivity(quickAdd) }.isSuccess) return
+        val launch = runCatching {
+            appContext.packageManager.getLaunchIntentForPackage(NEXT_TODO_PACKAGE)
+        }.getOrNull() ?: return
+        runCatching { appContext.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+    }
+
+    /** 主界面双击：记账鸭「去记账」快捷方式。 */
+    fun openDuckQuickBill() {
+        launchShortcut(DUCK_PACKAGE, "shortcuts_bill") {
+            Intent(Intent.ACTION_VIEW)
+                .setComponent(
+                    ComponentName(
+                        DUCK_PACKAGE,
+                        "$DUCK_PACKAGE.feature.bill.edit.BillEditActivity2",
+                    )
+                )
+                .putExtra("shortcuts", true)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+
+    /** 主界面下滑：阅读R「最后阅读」快捷方式。 */
+    fun openLegadoLastRead() {
+        launchShortcut(LEGADO_PACKAGE, "lastRead") {
+            Intent(Intent.ACTION_VIEW)
+                .setComponent(
+                    ComponentName(
+                        LEGADO_PACKAGE,
+                        "io.legado.app.ui.book.read.ReadBookActivity",
+                    )
+                )
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+
+    /**
+     * 优先用 LauncherApps.startShortcut 真正「点击」目标 App 的快捷方式
+     * （能进非导出页面、带全快捷方式 extras）；失败时退回显式 Intent。
+     */
+    private fun launchShortcut(
+        packageName: String,
+        shortcutId: String,
+        fallback: () -> Intent,
+    ) {
+        val started = runCatching {
+            val launcherApps = appContext.getSystemService(Context.LAUNCHER_APPS_SERVICE)
+                as LauncherApps
+            val query = LauncherApps.ShortcutQuery().apply {
+                setPackage(packageName)
+                setQueryFlags(
+                    LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC or
+                        LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST or
+                        LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED
+                )
+            }
+            val shortcut = launcherApps
+                .getShortcuts(query, Process.myUserHandle())
+                ?.firstOrNull { it.id == shortcutId }
+                ?: return@runCatching false
+            launcherApps.startShortcut(
+                packageName,
+                shortcut.id,
+                null,
+                null,
+                Process.myUserHandle(),
+            )
+            true
+        }.getOrDefault(false)
+        if (!started) {
+            runCatching { appContext.startActivity(fallback()) }
         }
     }
 
@@ -526,13 +648,43 @@ class LauncherController(context: Context) {
             ?: providers.firstOrNull { it.minWidth >= it.minHeight }
     }
 
-    fun prepareNeteaseWidget(): WidgetSetup = prepareWidget(neteaseWidgetProvider())
+    fun prepareNeteaseWidget(): WidgetSetup =
+        prepareWidget(neteaseWidgetProvider(), ::confirmWidget)
+
+    /** NextTodo「日程」4×2 小组件 provider。 */
+    private fun nextTodoWidgetProvider(): AppWidgetProviderInfo? {
+        val providers = runCatching {
+            AppWidgetManager.getInstance(appContext)
+                .getInstalledProvidersForPackage(NEXT_TODO_PACKAGE, Process.myUserHandle())
+        }.getOrDefault(emptyList())
+        return providers.firstOrNull { it.provider.className.endsWith("AgendaWidgetReceiver") }
+            ?: providers.firstOrNull { it.provider.className.contains("Agenda") }
+    }
+
+    fun prepareAgendaWidget(): WidgetSetup =
+        prepareWidget(nextTodoWidgetProvider(), ::confirmAgendaWidget)
+
+    /**
+     * 启动时静默绑定日程小组件。启动器已获得小组件授权时一步完成；
+     * 系统要求弹授权页时不打扰用户，留到设置里手动添加。
+     */
+    fun ensureAgendaWidget() {
+        if (agendaWidgetId > 0 || store.agendaWidgetDismissed) return
+        when (val setup = prepareAgendaWidget()) {
+            is WidgetSetup.Bound -> Unit
+            is WidgetSetup.NeedsApproval -> cancelWidgetSetup(setup.widgetId)
+            WidgetSetup.Unavailable -> Unit
+        }
+    }
 
     /**
      * 申请新的小组件 ID 并尝试绑定。
      * 系统要求用户授权时返回 NeedsApproval，由调用方拉起授权页。
      */
-    private fun prepareWidget(provider: AppWidgetProviderInfo?): WidgetSetup {
+    private fun prepareWidget(
+        provider: AppWidgetProviderInfo?,
+        confirm: (Int) -> Unit,
+    ): WidgetSetup {
         if (provider == null) return WidgetSetup.Unavailable
         val id = widgetHost.allocateAppWidgetId()
         val manager = AppWidgetManager.getInstance(appContext)
@@ -540,7 +692,7 @@ class LauncherController(context: Context) {
             manager.bindAppWidgetIdIfAllowed(id, provider.provider)
         }.getOrDefault(false)
         return if (allowed) {
-            confirmWidget(id)
+            confirm(id)
             WidgetSetup.Bound(id)
         } else {
             WidgetSetup.NeedsApproval(
@@ -569,6 +721,21 @@ class LauncherController(context: Context) {
         if (id > 0) runCatching { widgetHost.deleteAppWidgetId(id) }
         appWidgetId = -1
         store.appWidgetId = -1
+    }
+
+    fun confirmAgendaWidget(id: Int) {
+        if (id <= 0) return
+        agendaWidgetId = id
+        store.agendaWidgetId = id
+        store.agendaWidgetDismissed = false
+    }
+
+    fun removeAgendaWidget() {
+        val id = agendaWidgetId
+        if (id > 0) runCatching { widgetHost.deleteAppWidgetId(id) }
+        agendaWidgetId = -1
+        store.agendaWidgetId = -1
+        store.agendaWidgetDismissed = true
     }
 
     // ---- 主屏布局 ----
@@ -731,6 +898,9 @@ class LauncherController(context: Context) {
 
     private companion object {
         const val NETEASE_PACKAGE = "com.netease.cloudmusic"
+        const val NEXT_TODO_PACKAGE = "cn.juniexd.nexttodo"
+        const val DUCK_PACKAGE = "com.denglin.duck"
+        const val LEGADO_PACKAGE = "io.legado.app.refgd"
         const val MAX_COMMON_APPS = 42
         const val SELF_LAUNCH_SCORE = 60_000L
     }

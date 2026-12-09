@@ -88,15 +88,6 @@ fun DesktopPage(
     val cellHdp = with(density) { cellH.toDp() }
 
     Box(Modifier.fillMaxSize()) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(with(density) { topInsetPx.toDp() })
-                .padding(horizontal = 20.dp, vertical = 4.dp),
-        ) {
-            TopClock(Modifier.fillMaxSize())
-        }
-
         page.forEachIndexed { slot, item ->
             if (item != null) {
                 DesktopCell(
@@ -275,6 +266,7 @@ private fun DesktopCell(
 
 @Composable
 private fun DesktopItemVisual(controller: LauncherController, item: HomeItem) {
+    val palette = LocalWallpaperPalette.current
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
@@ -289,12 +281,12 @@ private fun DesktopItemVisual(controller: LauncherController, item: HomeItem) {
                 is HomeItem.Shortcut -> item.app.label
                 is HomeItem.Folder -> item.name
             },
-            color = ItemLabelColor,
+            color = palette.foreground.copy(alpha = 0.90f),
             fontSize = 11.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
-            style = LabelStyle,
+            style = palette.labelStyle,
         )
     }
 }

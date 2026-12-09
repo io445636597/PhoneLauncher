@@ -28,12 +28,16 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -45,7 +49,9 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -58,8 +64,11 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
@@ -71,6 +80,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.he.launcher.data.DesktopGrid
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** 申请读取壁纸（静态预模糊）的权限请求码。 */
@@ -107,7 +117,12 @@ class MainActivity : ComponentActivity() {
         }
         setContent {
             LauncherTheme {
-                LauncherRoot(controller)
+                // 壁纸偏暗用白字、偏亮用黑字；设置/搜索/文件夹弹层自带深色底，不跟随
+                CompositionLocalProvider(
+                    LocalWallpaperPalette provides wallpaperPalette(controller.wallpaperIsDark),
+                ) {
+                    LauncherRoot(controller)
+                }
             }
         }
     }
@@ -193,6 +208,9 @@ private fun LauncherRoot(controller: LauncherController) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val density = LocalDensity.current
+    // 主界面手势的最小位移：左滑打开快速添加 / 下滑打开最近阅读
+    val quickAddSwipeThresholdPx = remember(density) { with(density) { 72.dp.toPx() } }
+    val swipeDownThresholdPx = remember(density) { with(density) { 64.dp.toPx() } }
 
     // 抽屉手势判定沿用 Android 原生抽屉（DrawerLayout / ViewDragHelper）的数值：
     // 速度阈值 = 系统最小 fling 速度（约 50dp/s，轻快一拨就能翻）
@@ -209,6 +227,10 @@ private fun LauncherRoot(controller: LauncherController) {
     val isDrawerOpen = drawerMotion.isOpen
 
     fun drawerProgress(): Float = drawerMotion.progress()
+
+    // 抽屉刚被拉起就停止接主屏手势；derivedStateOf 只在布尔翻转时触发重组
+    val drawerCovering by remember { derivedStateOf { drawerProgress() >= 0.01f } }
+    val mainPageGesturesEnabled = pagerState.currentPage == 1 && !drawerCovering && !showSearch
 
     fun closeDrawer() {
         drawerMotion.animateTo(drawerMotion.heightPx)
@@ -262,6 +284,8 @@ private fun LauncherRoot(controller: LauncherController) {
 
     LaunchedEffect(Unit) {
         pagerState.scrollToPage(1)
+        // 首次启动静默绑好 NextTodo 日程小组件；未授权时留给设置页手动添加
+        controller.ensureAgendaWidget()
     }
     // 抽屉一开始被拖动就挂载，收起完成后卸载
     LaunchedEffect(drawerMotion) {
@@ -351,8 +375,8 @@ private fun LauncherRoot(controller: LauncherController) {
                 .navigationBarsPadding()
                 .drawerDragGesture(
                     state = drawerMotion,
-                    // 尺寸还没测量出来时禁止拖动
-                    enabled = drawerMotion.heightPx > 1f,
+                    // 上滑拉抽屉只在主界面可用；-1 屏屏蔽
+                    enabled = drawerMotion.heightPx > 1f && pagerState.currentPage != 0,
                     flingVelocityPx = minFlingVelocityPx,
                 )
                 .graphicsLayer {
@@ -379,6 +403,21 @@ private fun LauncherRoot(controller: LauncherController) {
                     Box(
                         Modifier
                             .fillMaxSize()
+                            // 主屏手势：左滑快速添加、下滑最近阅读、双击快速记账
+                            .quickAddSwipeGesture(
+                                enabled = mainPageGesturesEnabled,
+                                thresholdPx = quickAddSwipeThresholdPx,
+                                onTrigger = { controller.openNextTodoQuickAdd() },
+                            )
+                            .swipeDownShortcut(
+                                enabled = mainPageGesturesEnabled,
+                                thresholdPx = swipeDownThresholdPx,
+                                onTrigger = { controller.openLegadoLastRead() },
+                            )
+                            .doubleTapShortcut(
+                                enabled = mainPageGesturesEnabled,
+                                onDoubleTap = { controller.openDuckQuickBill() },
+                            )
                             .graphicsLayer {
                                 val page = pagerState.currentPage +
                                     pagerState.currentPageOffsetFraction
@@ -494,6 +533,7 @@ private fun DrawerDragOverlay(
 ) {
     val app = dragState.app ?: return
     val density = LocalDensity.current
+    val palette = LocalWallpaperPalette.current
     val cellWdp = with(density) { cellW.toDp() }
     val cellHdp = with(density) { cellH.toDp() }
     val ghostW = 96.dp
@@ -540,11 +580,131 @@ private fun DrawerDragOverlay(
             Spacer(Modifier.height(6.dp))
             Text(
                 app.label,
-                color = Color.White,
+                color = palette.foreground,
                 fontSize = 11.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                style = palette.labelStyle,
             )
+        }
+    }
+}
+
+/**
+ * 主界面左滑 → 打开 NextTodo「快速添加」。
+ *
+ * 只旁听、不消费事件：pager 的右滑翻页和抽屉的上滑都保持原样，
+ * 左滑到尽头时 pager 的回弹也照常。松手时位移超过阈值才触发。
+ *
+ * [enabled] 必须在 composition 里算好：pointer 事件分发（Final pass）中
+ * 不能同步读 Compose snapshot 状态，否则会和重组抢快照锁，主线程卡死。
+ */
+private fun Modifier.quickAddSwipeGesture(
+    enabled: Boolean,
+    thresholdPx: Float,
+    onTrigger: () -> Unit,
+): Modifier = pointerInput(enabled, thresholdPx) {
+    if (!enabled) return@pointerInput
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Final)
+        val touchSlop = viewConfiguration.touchSlop
+        var horizontal = true
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Final)
+            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+            val dxTotal = change.position.x - down.position.x
+            val dyTotal = change.position.y - down.position.y
+            if (!change.pressed) {
+                if (horizontal && dxTotal <= -thresholdPx) onTrigger()
+                break
+            }
+            if (abs(dyTotal) > abs(dxTotal) + touchSlop) horizontal = false
+        }
+    }
+}
+
+/**
+ * 主界面下滑 → 打开阅读R「最后阅读」。
+ *
+ * 与左滑一样只旁听不消费：上滑拉抽屉、横滑翻页都保持原样；
+ * 手指向下位移超过阈值、松手时触发。竖向位移明显大于横向才算下滑。
+ */
+private fun Modifier.swipeDownShortcut(
+    enabled: Boolean,
+    thresholdPx: Float,
+    onTrigger: () -> Unit,
+): Modifier = pointerInput(enabled, thresholdPx) {
+    if (!enabled) return@pointerInput
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Final)
+        val touchSlop = viewConfiguration.touchSlop
+        var vertical = true
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Final)
+            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+            val dxTotal = change.position.x - down.position.x
+            val dyTotal = change.position.y - down.position.y
+            if (!change.pressed) {
+                if (vertical && dyTotal >= thresholdPx) onTrigger()
+                break
+            }
+            if (abs(dxTotal) > abs(dyTotal) + touchSlop) vertical = false
+        }
+    }
+}
+
+/**
+ * 主界面双击 → 打开记账鸭「快速记账」。
+ *
+ * 不消费事件；被子元素（图标/文件夹）处理掉的点击不计入双击，
+ * 所以双击只在空白壁纸区域生效。仍未抬起或发生拖动的手势也直接丢弃。
+ */
+private fun Modifier.doubleTapShortcut(
+    enabled: Boolean,
+    onDoubleTap: () -> Unit,
+): Modifier = pointerInput(enabled) {
+    if (!enabled) return@pointerInput
+    var lastTapAt = 0L
+    var lastTapX = 0f
+    var lastTapY = 0f
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Final)
+        val touchSlop = viewConfiguration.touchSlop
+        var moved = false
+        var upTime = 0L
+        var upX = 0f
+        var upY = 0f
+        var upConsumed = false
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Final)
+            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+            if (!change.pressed) {
+                upTime = change.uptimeMillis
+                upX = change.position.x
+                upY = change.position.y
+                upConsumed = change.isConsumed
+                break
+            }
+            if ((change.position - down.position).getDistance() > touchSlop) moved = true
+        }
+        // 拖动，或这一下已被图标/文件夹消费：不参与双击判定
+        if (moved || upConsumed || upTime == 0L) {
+            lastTapAt = 0L
+            return@awaitEachGesture
+        }
+        // 第二次按下与第一次抬手的间隔，和系统 detectTapGestures 的窗口一致
+        val elapsed = down.uptimeMillis - lastTapAt
+        val isDoubleTap = lastTapAt != 0L &&
+            elapsed in viewConfiguration.doubleTapMinTimeMillis..
+                viewConfiguration.doubleTapTimeoutMillis &&
+            Offset(upX - lastTapX, upY - lastTapY).getDistance() <= touchSlop * 2
+        if (isDoubleTap) {
+            lastTapAt = 0L
+            onDoubleTap()
+        } else {
+            lastTapAt = upTime
+            lastTapX = upX
+            lastTapY = upY
         }
     }
 }
@@ -615,7 +775,7 @@ private fun AutoSyncEffect(controller: LauncherController) {
     }
 }
 
-/** -1 屏：只保留已绑定的系统小组件。 */
+/** -1 屏：天气卡 + 日程组件 + 快捷条 + 已绑定的系统小组件。 */
 @Composable
 fun DashboardPage(
     controller: LauncherController,
@@ -627,12 +787,46 @@ fun DashboardPage(
             .padding(24.dp)
     ) {
         Column(Modifier.fillMaxSize()) {
-            // 天气卡固定在左上角，宽度为内容区的一半
-            DashboardWeatherCard(
-                weather = controller.weather,
-                modifier = Modifier.fillMaxWidth(0.5f),
-            )
-            Spacer(Modifier.weight(1f))
+            // 顶部一排：时钟在左，天气在右上角；固定行高让两张卡等高
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .height(150.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                DashboardClock(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                )
+                DashboardWeatherCard(
+                    weather = controller.weather,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                )
+            }
+            Spacer(Modifier.height(16.dp))
+
+            // 日程（NextTodo 4×2 系统小组件）：从天气卡下方一直铺到快捷条上方
+            if (controller.agendaWidgetId > 0) {
+                DashboardGlassPanel(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentPadding = PaddingValues(8.dp),
+                ) {
+                    DashboardWidget(
+                        controller = controller,
+                        appWidgetId = controller.agendaWidgetId,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                Spacer(Modifier.height(14.dp))
+            } else {
+                // 没绑日程组件时保持原来的留白，快捷条仍贴在底部
+                Spacer(Modifier.weight(1f))
+            }
 
             // 透明玻璃快捷条：支付宝乘车码 / 微信付款码 / 微信扫一扫 / 支付宝扫一扫
             DashboardQuickActions(

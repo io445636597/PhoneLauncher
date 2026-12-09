@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
@@ -21,9 +22,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
@@ -41,36 +40,20 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
-/** 主屏时钟顶栏高度，桌面图标从这里开始排。 */
-val HeaderHeight = 148.dp
+/** 主屏图标区顶部留白；时钟已移到 -1 屏。 */
+val HeaderHeight = 20.dp
 
-private val ClockShadow = Shadow(
-    color = Color.Black.copy(alpha = 0.32f),
-    offset = Offset.Zero,
-    blurRadius = 20f,
-)
-private val SoftShadow = Shadow(
-    color = Color.Black.copy(alpha = 0.26f),
-    offset = Offset.Zero,
-    blurRadius = 8f,
-)
-
-private val Secondary = Color.White.copy(alpha = 0.68f)
-private val Tertiary = Color.White.copy(alpha = 0.52f)
-
-private val SmallTextShadow = TextStyle(shadow = SoftShadow)
-private val TnumShadow = TextStyle(
-    fontFeatureSettings = "tnum",
-    shadow = SoftShadow,
-)
+/** 数字等宽样式；阴影跟随壁纸明暗。 */
+private fun tnumStyle(palette: WallpaperPalette): TextStyle =
+    TextStyle(fontFeatureSettings = "tnum", shadow = palette.labelStyle.shadow)
 
 /**
- * 主屏顶栏：日期 + 超大时间，Apple 锁屏式排版。
- * 天气已移到 -1 屏（[DashboardWeatherCard]）。
- * 状态只在整分变化时刷新。
+ * -1 屏时钟卡：和天气卡并排放在顶部左侧。
+ * 小字日期 → 自适应宽度的细体时间 → 底部周数，整分刷新。
  */
 @Composable
-fun TopClock(modifier: Modifier = Modifier) {
+fun DashboardClock(modifier: Modifier = Modifier) {
+    val palette = LocalWallpaperPalette.current
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -80,54 +63,78 @@ fun TopClock(modifier: Modifier = Modifier) {
         }
     }
 
-    val dateText = remember(now) {
-        SimpleDateFormat("M月d日 EEEE", Locale.CHINA).format(Date(now))
-    }
     val timeText = remember(now) {
         SimpleDateFormat("HH:mm", Locale.US).format(Date(now))
     }
+    val dateText = remember(now) {
+        SimpleDateFormat("M月d日 EEE", Locale.CHINA).format(Date(now))
+    }
+    val weekText = remember(now) {
+        val week = Calendar.getInstance().apply { timeInMillis = now }
+            .get(Calendar.WEEK_OF_YEAR)
+        "第 $week 周"
+    }
 
-    Column(modifier) {
-        Text(
-            dateText,
-            color = Color.White.copy(alpha = 0.88f),
-            fontSize = 16.sp,
-            fontWeight = FontWeight.Medium,
-            letterSpacing = 0.2.sp,
-            lineHeight = 20.sp,
-            maxLines = 1,
-            style = TextStyle(shadow = SoftShadow),
-        )
-        Spacer(Modifier.height(1.dp))
-        BigTime(timeText, Modifier.fillMaxWidth())
+    DashboardGlassPanel(
+        modifier = modifier,
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+        contentAlignment = Alignment.TopStart,
+    ) {
+        Column(Modifier.fillMaxSize()) {
+            Text(
+                dateText,
+                color = palette.foreground.copy(alpha = 0.66f),
+                fontSize = 12.sp,
+                letterSpacing = 0.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = palette.labelStyle,
+            )
+            Spacer(Modifier.height(6.dp))
+            FittedTime(timeText)
+            Spacer(Modifier.weight(1f))
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(0.6.dp)
+                    .background(palette.foreground.copy(alpha = 0.14f))
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                weekText,
+                color = palette.foreground.copy(alpha = 0.46f),
+                fontSize = 10.sp,
+                letterSpacing = 1.2.sp,
+                maxLines = 1,
+                style = palette.labelStyle,
+            )
+        }
     }
 }
 
-/**
- * 超大时间：按真实文字宽度自动缩放，不同字号/字体缩放下都不裁切。
- */
+/** 时间数字按卡片实际宽度自动缩放，窄屏也不裁切。 */
 @Composable
-private fun BigTime(text: String, modifier: Modifier = Modifier) {
+private fun FittedTime(text: String) {
+    val palette = LocalWallpaperPalette.current
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
-    BoxWithConstraints(modifier) {
-        // 右侧留 4dp 余量，避免负字距在末位产生的亚像素溢出
-        val availablePx = constraints.maxWidth - with(density) { 4.dp.toPx() }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // 右侧留 2dp 余量，避免负字距在末位产生的亚像素溢出
+        val availablePx = constraints.maxWidth - with(density) { 2.dp.toPx() }
         val fontSize = remember(text, constraints.maxWidth) {
-            val probeSize = 100f
             val probe = measurer.measure(
                 text = AnnotatedString(text),
                 style = TextStyle(
-                    fontSize = probeSize.sp,
+                    fontSize = 100.sp,
                     fontWeight = FontWeight.Light,
-                    letterSpacing = (-probeSize * 0.026f).sp,
+                    letterSpacing = (-2.6).sp,
                     fontFeatureSettings = "tnum",
                 ),
                 softWrap = false,
                 maxLines = 1,
             )
-            val fitted = probeSize * (availablePx / probe.size.width.coerceAtLeast(1))
-            fitted.coerceIn(48f, 108f)
+            val fitted = 100f * (availablePx / probe.size.width.coerceAtLeast(1))
+            fitted.coerceIn(30f, 46f)
         }
         Text(
             text,
@@ -136,11 +143,11 @@ private fun BigTime(text: String, modifier: Modifier = Modifier) {
             style = TextStyle(
                 fontSize = fontSize.sp,
                 fontWeight = FontWeight.Light,
-                color = Color.White,
+                color = palette.foreground,
                 letterSpacing = (-fontSize * 0.026f).sp,
-                lineHeight = (fontSize * 0.94f).sp,
+                lineHeight = fontSize.sp,
                 fontFeatureSettings = "tnum",
-                shadow = ClockShadow,
+                shadow = palette.clockShadow,
             ),
         )
     }
@@ -155,6 +162,7 @@ private fun BigTime(text: String, modifier: Modifier = Modifier) {
  */
 @Composable
 fun DashboardWeatherCard(weather: WeatherSnapshot?, modifier: Modifier = Modifier) {
+    val palette = LocalWallpaperPalette.current
     DashboardGlassPanel(
         modifier = modifier,
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
@@ -162,9 +170,19 @@ fun DashboardWeatherCard(weather: WeatherSnapshot?, modifier: Modifier = Modifie
     ) {
         if (weather == null) {
             Column(Modifier.fillMaxWidth()) {
-                Text("天气", color = Color.White.copy(alpha = 0.85f), fontSize = 14.sp)
+                Text(
+                    "天气",
+                    color = palette.foreground.copy(alpha = 0.85f),
+                    fontSize = 14.sp,
+                    style = palette.labelStyle,
+                )
                 Spacer(Modifier.height(3.dp))
-                Text("获取中…", color = Tertiary, fontSize = 9.5.sp)
+                Text(
+                    "获取中…",
+                    color = palette.foreground.copy(alpha = 0.52f),
+                    fontSize = 9.5.sp,
+                    style = palette.labelStyle,
+                )
             }
             return@DashboardGlassPanel
         }
@@ -178,64 +196,62 @@ fun DashboardWeatherCard(weather: WeatherSnapshot?, modifier: Modifier = Modifie
                 Icon(
                     painter = painterResource(weatherIconRes(weather.icon, weather.text)),
                     contentDescription = null,
-                    tint = weatherIconTint(weather.icon, weather.text),
+                    tint = weatherIconTint(weather.icon, weather.text, palette),
                     modifier = Modifier.size(28.dp),
                 )
                 Spacer(Modifier.width(7.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
                         weather.text.ifBlank { "—" },
-                        color = Color.White.copy(alpha = 0.94f),
+                        color = palette.foreground.copy(alpha = 0.94f),
                         fontSize = 13.sp,
                         lineHeight = 16.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        style = SmallTextShadow,
+                        style = palette.labelStyle,
                     )
                     Text(
                         weather.place,
-                        color = Color.White.copy(alpha = 0.58f),
+                        color = palette.foreground.copy(alpha = 0.58f),
                         fontSize = 9.sp,
                         lineHeight = 11.sp,
                         maxLines = 1,
-                        style = SmallTextShadow,
+                        style = palette.labelStyle,
                     )
                 }
                 Spacer(Modifier.width(4.dp))
                 Text(
                     "${weather.temp}°",
-                    color = Color.White,
+                    color = palette.foreground,
                     fontSize = 28.sp,
                     fontWeight = FontWeight.Light,
                     letterSpacing = (-0.5).sp,
                     lineHeight = 32.sp,
                     maxLines = 1,
-                    style = TnumShadow,
+                    style = tnumStyle(palette),
                 )
             }
 
             Spacer(Modifier.height(3.dp))
             Text(
                 precipitationLine(weather),
-                color = if (isPrecipitating(weather)) {
-                    Color.White.copy(alpha = 0.74f)
-                } else {
-                    Tertiary
-                },
+                color = palette.foreground.copy(
+                    alpha = if (isPrecipitating(weather)) 0.74f else 0.52f,
+                ),
                 fontSize = 9.sp,
                 lineHeight = 11.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                style = SmallTextShadow,
+                style = palette.labelStyle,
             )
             Text(
                 "最高 ${weather.tempMax}° · 最低 ${weather.tempMin}°",
-                color = Color.White.copy(alpha = 0.66f),
+                color = palette.foreground.copy(alpha = 0.66f),
                 fontSize = 9.sp,
                 lineHeight = 11.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                style = TnumShadow,
+                style = tnumStyle(palette),
             )
 
             Spacer(Modifier.height(8.dp))
@@ -243,7 +259,7 @@ fun DashboardWeatherCard(weather: WeatherSnapshot?, modifier: Modifier = Modifie
                 Modifier
                     .fillMaxWidth()
                     .height(0.6.dp)
-                    .background(Color.White.copy(alpha = 0.16f))
+                    .background(palette.foreground.copy(alpha = 0.16f))
             )
             Spacer(Modifier.height(6.dp))
 
@@ -256,8 +272,9 @@ fun DashboardWeatherCard(weather: WeatherSnapshot?, modifier: Modifier = Modifie
                 if (weather.daily.isEmpty()) {
                     Text(
                         "暂无预报",
-                        color = Tertiary,
+                        color = palette.foreground.copy(alpha = 0.52f),
                         fontSize = 9.sp,
+                        style = palette.labelStyle,
                     )
                 }
             }
@@ -267,45 +284,47 @@ fun DashboardWeatherCard(weather: WeatherSnapshot?, modifier: Modifier = Modifie
 
 @Composable
 private fun CompactForecastRow(day: DailyForecast, index: Int) {
+    val palette = LocalWallpaperPalette.current
     Row(
         Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             dayLabel(day.date, index),
-            color = Secondary,
+            color = palette.foreground.copy(alpha = 0.68f),
             fontSize = 9.5.sp,
             lineHeight = 12.sp,
             maxLines = 1,
+            style = palette.labelStyle,
             modifier = Modifier.width(22.dp),
         )
         Spacer(Modifier.width(2.dp))
         Icon(
             painter = painterResource(weatherIconRes(day.iconDay, day.textDay)),
             contentDescription = null,
-            tint = weatherIconTint(day.iconDay, day.textDay),
+            tint = weatherIconTint(day.iconDay, day.textDay, palette),
             modifier = Modifier.size(13.dp),
         )
         Spacer(Modifier.weight(1f))
         Text(
             "${day.tempMax}°",
-            color = Color.White.copy(alpha = 0.92f),
+            color = palette.foreground.copy(alpha = 0.92f),
             fontSize = 10.sp,
             lineHeight = 12.sp,
-            style = TnumShadow,
+            style = tnumStyle(palette),
         )
         Text(
             " / ",
-            color = Color.White.copy(alpha = 0.35f),
+            color = palette.foreground.copy(alpha = 0.35f),
             fontSize = 9.sp,
             lineHeight = 12.sp,
         )
         Text(
             "${day.tempMin}°",
-            color = Color.White.copy(alpha = 0.60f),
+            color = palette.foreground.copy(alpha = 0.60f),
             fontSize = 10.sp,
             lineHeight = 12.sp,
-            style = TnumShadow,
+            style = tnumStyle(palette),
         )
     }
 }
@@ -373,17 +392,28 @@ private fun weatherIconRes(icon: String, text: String): Int {
     }
 }
 
-private fun weatherIconTint(icon: String, text: String): Color {
+private fun weatherIconTint(
+    icon: String,
+    text: String,
+    palette: WallpaperPalette,
+): Color {
     val code = icon.toIntOrNull()
+    // 亮壁纸换一组更深的语义色，避免白/浅蓝图标糊在背景里
+    val darkWallpaper = palette.foreground == Color.White
+    val sunny = if (darkWallpaper) Color(0xFFFFC64D) else Color(0xFFE09A00)
+    val partly = if (darkWallpaper) Color(0xFFF2F7FF) else Color(0xFF4C5864)
+    val rain = if (darkWallpaper) Color(0xFF9FD0F5) else Color(0xFF2D6E9E)
+    val snow = if (darkWallpaper) Color(0xFFD6ECFF) else Color(0xFF4A7A9E)
+    val overcast = if (darkWallpaper) Color(0xFFDCE6F0) else Color(0xFF55606A)
     return when {
-        code == 100 || code == 150 -> Color(0xFFFFC64D)
-        code != null && code in 101..103 -> Color(0xFFF2F7FF)
-        code != null && code in 300..399 -> Color(0xFF9FD0F5)
-        code != null && code in 400..499 -> Color(0xFFD6ECFF)
-        code != null && code in 500..515 -> Color(0xFFDCE6F0)
-        text.contains("雪") -> Color(0xFFD6ECFF)
-        text.contains("雨") -> Color(0xFF9FD0F5)
-        text.contains("晴") -> Color(0xFFFFC64D)
-        else -> Color(0xFFE8EFF8)
+        code == 100 || code == 150 -> sunny
+        code != null && code in 101..103 -> partly
+        code != null && code in 300..399 -> rain
+        code != null && code in 400..499 -> snow
+        code != null && code in 500..515 -> overcast
+        text.contains("雪") -> snow
+        text.contains("雨") -> rain
+        text.contains("晴") -> sunny
+        else -> palette.foreground
     }
 }
