@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accessibility_service_description">用于主屏下滑手势展开系统通知栏。不读取屏幕内容。</string>
+</resources>

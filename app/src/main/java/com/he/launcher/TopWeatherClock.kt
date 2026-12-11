@@ -40,118 +40,12 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
-/** 主屏图标区顶部留白；时钟已移到 -1 屏。 */
+/** 主屏图标区顶部留白。 */
 val HeaderHeight = 20.dp
 
 /** 数字等宽样式；阴影跟随壁纸明暗。 */
 private fun tnumStyle(palette: WallpaperPalette): TextStyle =
     TextStyle(fontFeatureSettings = "tnum", shadow = palette.labelStyle.shadow)
-
-/**
- * -1 屏时钟卡：和天气卡并排放在顶部左侧。
- * 小字日期 → 自适应宽度的细体时间 → 底部周数，整分刷新。
- */
-@Composable
-fun DashboardClock(modifier: Modifier = Modifier) {
-    val palette = LocalWallpaperPalette.current
-    var now by remember { mutableStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            now = System.currentTimeMillis()
-            // 对齐到下一个整分：秒数变化不触发任何重组
-            delay(60_000L - now % 60_000L)
-        }
-    }
-
-    val timeText = remember(now) {
-        SimpleDateFormat("HH:mm", Locale.US).format(Date(now))
-    }
-    val dateText = remember(now) {
-        SimpleDateFormat("M月d日 EEE", Locale.CHINA).format(Date(now))
-    }
-    val weekText = remember(now) {
-        val week = Calendar.getInstance().apply { timeInMillis = now }
-            .get(Calendar.WEEK_OF_YEAR)
-        "第 $week 周"
-    }
-
-    DashboardGlassPanel(
-        modifier = modifier,
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-        contentAlignment = Alignment.TopStart,
-    ) {
-        Column(Modifier.fillMaxSize()) {
-            Text(
-                dateText,
-                color = palette.foreground.copy(alpha = 0.66f),
-                fontSize = 12.sp,
-                letterSpacing = 0.5.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                style = palette.labelStyle,
-            )
-            Spacer(Modifier.height(6.dp))
-            FittedTime(timeText)
-            Spacer(Modifier.weight(1f))
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(0.6.dp)
-                    .background(palette.foreground.copy(alpha = 0.14f))
-            )
-            Spacer(Modifier.height(8.dp))
-            Text(
-                weekText,
-                color = palette.foreground.copy(alpha = 0.46f),
-                fontSize = 10.sp,
-                letterSpacing = 1.2.sp,
-                maxLines = 1,
-                style = palette.labelStyle,
-            )
-        }
-    }
-}
-
-/** 时间数字按卡片实际宽度自动缩放，窄屏也不裁切。 */
-@Composable
-private fun FittedTime(text: String) {
-    val palette = LocalWallpaperPalette.current
-    val measurer = rememberTextMeasurer()
-    val density = LocalDensity.current
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        // 右侧留 2dp 余量，避免负字距在末位产生的亚像素溢出
-        val availablePx = constraints.maxWidth - with(density) { 2.dp.toPx() }
-        val fontSize = remember(text, constraints.maxWidth) {
-            val probe = measurer.measure(
-                text = AnnotatedString(text),
-                style = TextStyle(
-                    fontSize = 100.sp,
-                    fontWeight = FontWeight.Light,
-                    letterSpacing = (-2.6).sp,
-                    fontFeatureSettings = "tnum",
-                ),
-                softWrap = false,
-                maxLines = 1,
-            )
-            val fitted = 100f * (availablePx / probe.size.width.coerceAtLeast(1))
-            fitted.coerceIn(30f, 46f)
-        }
-        Text(
-            text,
-            maxLines = 1,
-            softWrap = false,
-            style = TextStyle(
-                fontSize = fontSize.sp,
-                fontWeight = FontWeight.Light,
-                color = palette.foreground,
-                letterSpacing = (-fontSize * 0.026f).sp,
-                lineHeight = fontSize.sp,
-                fontFeatureSettings = "tnum",
-                shadow = palette.clockShadow,
-            ),
-        )
-    }
-}
 
 // ---- -1 屏天气卡 ----
 

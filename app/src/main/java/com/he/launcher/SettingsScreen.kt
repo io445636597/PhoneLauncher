@@ -2,7 +2,10 @@ package com.he.launcher
 
 import android.app.Activity
 import android.appwidget.AppWidgetManager
+import android.content.Intent
+import android.provider.Settings
 import android.widget.Toast
+import androidx.core.app.NotificationManagerCompat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -398,6 +401,66 @@ fun SettingsScreen(controller: LauncherController, onBack: () -> Unit) {
 
             Spacer(Modifier.height(12.dp))
 
+            SettingsCard("通知使用权") {
+                val enabled = NotificationManagerCompat
+                    .getEnabledListenerPackages(context)
+                    .contains(context.packageName)
+                Text(
+                    if (enabled) {
+                        "已开启：侧边栏显示当前未读通知数。"
+                    } else {
+                        "未开启：侧边栏未读数会一直是 0。"
+                    },
+                    color = Faint,
+                    fontSize = 12.sp,
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Text("打开通知使用权设置", fontSize = 13.sp)
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            SettingsCard("通知栏手势") {
+                val enabled = LauncherAccessibilityService.isEnabled(context)
+                Text(
+                    if (enabled) {
+                        "已开启：主屏下滑可展开系统通知栏。"
+                    } else {
+                        "未开启：主屏下滑无法展开通知栏。"
+                    },
+                    color = Faint,
+                    fontSize = 12.sp,
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Text("打开无障碍服务设置", fontSize = 13.sp)
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+
             SettingsCard("图标包") {
                 val currentPack = controller.iconPacks
                     .firstOrNull { it.packageName == controller.iconPackPackage }?.label
@@ -449,7 +512,7 @@ fun SettingsScreen(controller: LauncherController, onBack: () -> Unit) {
             Spacer(Modifier.height(12.dp))
 
             SettingsCard("关于") {
-                Text("PhoneLauncher 0.1", color = Color.White, fontSize = 14.sp)
+                Text("PhoneLauncher ${BuildConfig.VERSION_NAME}", color = Color.White, fontSize = 14.sp)
                 Spacer(Modifier.height(6.dp))
                 Text(
                     "同步内容：桌面卡片、主屏图标布局、自动同步偏好。账号密码仅保存在本机，不会写入云端文件。",

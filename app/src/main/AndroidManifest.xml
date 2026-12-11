@@ -26,6 +26,9 @@
         <!-- 主屏手势：记账鸭快速记账 / 阅读R 最后阅读 -->
         <package android:name="com.denglin.duck" />
         <package android:name="io.legado.app.refgd" />
+        <!-- 侧边栏快捷方式：QQ / Nullgram -->
+        <package android:name="com.tencent.mobileqq" />
+        <package android:name="top.qwq2333.nullgram" />
     </queries>
 
     <application
@@ -49,6 +52,31 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
+
+        <!-- 主屏下滑展开通知栏：普通应用只能通过无障碍全局操作实现 -->
+        <service
+            android:name=".LauncherAccessibilityService"
+            android:exported="false"
+            android:label="PhoneLauncher 通知栏手势"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
+
+        <!-- 侧边栏「未读消息」：统计活动通知数（需用户在系统设置里开启通知使用权） -->
+        <service
+            android:name=".LauncherNotificationListener"
+            android:exported="false"
+            android:label="PhoneLauncher 通知"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
     </application>
 
 </manifest>

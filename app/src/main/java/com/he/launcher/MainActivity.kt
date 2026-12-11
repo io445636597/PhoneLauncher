@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
@@ -22,8 +23,14 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
@@ -64,7 +71,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -77,6 +83,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
 import com.he.launcher.data.DesktopGrid
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -89,8 +96,15 @@ private const val REQ_WALLPAPER = 1001
 class MainActivity : ComponentActivity() {
 
     private lateinit var controller: LauncherController
-    private var resumed = false
+    // 启动器可见时按主页键会先 onPause 再 onNewIntent。
+    // vivo 一次物理按键还会追加多个重复 HOME intent（实测 0 / 221 / 740ms），
+    // 但不带新的 onPause。所以用「这次 onPause 是否已被消费」区分真实按键和重复事件，
+    // 不再用时间窗口去吞——否则用户在桌面上紧接着按的第二次 Home 会被一起吞掉。
     private var pausedAt = 0L
+    private var pauseConsumed = false
+    // 从后台被 HOME 拉起时，onNewIntent 早于窗口获得焦点，先记账，
+    // 等 onResume 再派发，保证搜索框弹出的同时键盘能拉起来
+    private var pendingHomeVisible: Boolean? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -139,25 +153,35 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        // 主页键先触发 onPause，再到达 onNewIntent；用「刚刚暂停」区分
-        // “在主屏/搜索页按 Home” 和 “从其他应用按 Home 回来”
         if (intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_HOME)) {
             val now = android.os.SystemClock.elapsedRealtime()
-            val wasVisible = resumed || (pausedAt > 0L && now - pausedAt < 500L)
-            if (wasVisible) controller.requestSearch() else controller.requestHomeReturn()
+            // 真实按键：onPause 刚发生且这次 pause 还没被消费。
+            // 同一轮追加的重复 intent 没有新的 onPause，会被判为 false，
+            // 只做无害归位，不会再切换界面（也就不会把刚弹出的搜索关掉）。
+            val freshPause = !pauseConsumed && now - pausedAt < 500L
+            pauseConsumed = true
+            if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                controller.requestHome(visible = freshPause)
+            } else {
+                // 从后台回来：onNewIntent 早于 onStart/onResume，窗口还没有焦点，
+                // 此时弹搜索键盘拉不起来；先记下，等 onResume 再派发
+                if (pendingHomeVisible == null) pendingHomeVisible = freshPause
+            }
         }
-    }
-
-    override fun onPause() {
-        resumed = false
-        pausedAt = android.os.SystemClock.elapsedRealtime()
-        super.onPause()
     }
 
     override fun onResume() {
         super.onResume()
-        resumed = true
-        pausedAt = 0L
+        val visible = pendingHomeVisible ?: return
+        pendingHomeVisible = null
+        controller.requestHome(visible)
+    }
+
+    override fun onPause() {
+        pausedAt = android.os.SystemClock.elapsedRealtime()
+        // 每次真正离开前台都重新武装一次，供下一次 HOME 按键识别
+        pauseConsumed = false
+        super.onPause()
     }
 
     override fun onStart() {
@@ -208,9 +232,6 @@ private fun LauncherRoot(controller: LauncherController) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val density = LocalDensity.current
-    // 主界面手势的最小位移：左滑打开快速添加 / 下滑打开最近阅读
-    val quickAddSwipeThresholdPx = remember(density) { with(density) { 72.dp.toPx() } }
-    val swipeDownThresholdPx = remember(density) { with(density) { 64.dp.toPx() } }
 
     // 抽屉手势判定沿用 Android 原生抽屉（DrawerLayout / ViewDragHelper）的数值：
     // 速度阈值 = 系统最小 fling 速度（约 50dp/s，轻快一拨就能翻）
@@ -220,6 +241,8 @@ private fun LauncherRoot(controller: LauncherController) {
         ViewConfiguration.get(context).scaledMinimumFlingVelocity.toFloat()
     }
     val drawerMotion = remember { DrawerMotionState(scope) }
+    // 主页面左滑露出的右侧边栏（位于主页面下层，宽度比例按示例图）
+    val sidePanelMotion = remember { SidePanelMotionState(scope) }
     // 抽屉只在被拉起/展开期间参与组合，收起后卸载，避免启动时一次性组合整页应用
     var drawerComposed by remember { mutableStateOf(false) }
     // 展开稳定后在空闲时把三个分类页全部预组合，横滑过程中不再中途组合整页
@@ -228,49 +251,87 @@ private fun LauncherRoot(controller: LauncherController) {
 
     fun drawerProgress(): Float = drawerMotion.progress()
 
-    // 抽屉刚被拉起就停止接主屏手势；derivedStateOf 只在布尔翻转时触发重组
+    // 只随「是否露出」翻转：BackHandler 的 enabled 不会跟着拖动逐帧重组
+    val sidePanelVisible by remember {
+        derivedStateOf { sidePanelMotion.progress > 0.01f }
+    }
+    // 抽屉刚要升起就停止接主屏手势；用 derivedStateOf 避免拖动时逐帧重组
     val drawerCovering by remember { derivedStateOf { drawerProgress() >= 0.01f } }
-    val mainPageGesturesEnabled = pagerState.currentPage == 1 && !drawerCovering && !showSearch
+    // 主屏下滑展开通知栏：只在主页面、无抽屉/搜索/侧边栏覆盖时生效
+    val mainGesturesEnabled = pagerState.currentPage == 1 &&
+        !drawerCovering &&
+        !showSearch &&
+        !sidePanelVisible
+    // 下滑判定距离，和系统下拉通知栏的起手尺度接近
+    val pullDownThresholdPx = remember(density) { with(density) { 64.dp.toPx() } }
 
     fun closeDrawer() {
         drawerMotion.animateTo(drawerMotion.heightPx)
     }
 
+    fun closeSidePanel() {
+        sidePanelMotion.animateTo(0f)
+    }
+
     fun openSearch() {
         closeDrawer()
+        sidePanelMotion.snapTo(0f)
         showSearch = true
         searchFocusTick++
     }
 
-    // 从其他应用按主页键回来：清掉搜索，回到主屏
-    LaunchedEffect(controller.homeReturn) {
-        if (controller.homeReturn == 0) return@LaunchedEffect
-        showSearch = false
-        closeDrawer()
-        pagerState.animateScrollToPage(1)
+    // 主屏下滑：展开系统通知栏。无障碍服务未开启时引导用户去开
+    fun openNotificationShade() {
+        if (LauncherAccessibilityService.expandNotifications()) return
+        if (LauncherAccessibilityService.isEnabled(context)) {
+            Toast.makeText(context, "无障碍服务正在连接，请稍后重试", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(context, "请先开启 PhoneLauncher 的无障碍服务", Toast.LENGTH_SHORT).show()
+            runCatching {
+                context.startActivity(
+                    Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+        }
     }
 
-    // 启动器失去前台：只丢弃搜索，不改当前页面
+    // 启动器失去前台：只丢弃搜索，不改当前页面。
+    // 放在主页键处理之前，保证「回到桌面」时先落地丢弃，再按 HOME 重新弹出搜索
     LaunchedEffect(controller.dismissSearch) {
         if (controller.dismissSearch > 0) showSearch = false
     }
 
-    // 主页键：-1 屏/搜索页/抽屉都先回主屏；只有停在主屏且无覆盖层时才弹搜索
-    LaunchedEffect(controller.searchRequest) {
-        if (controller.searchRequest == 0) return@LaunchedEffect
+    // 主页键：真实按键逐层收起弹层，停在主屏后再按一次打开搜索；
+    // 从其他应用回到桌面只回主屏，不弹搜索。
+    // 只有 HOME intent 会触发这里——返回键 / 最近任务回桌面不会弹搜索
+    LaunchedEffect(controller.homeEvent) {
+        if (controller.homeEvent == 0) return@LaunchedEffect
+        if (!controller.homeEventVisible) {
+            // 从别的应用回到桌面，或同一轮按键追加的重复 intent：
+            // 只回主屏并收起弹层，不弹搜索；也不强制关搜索，
+            // 否则重复 intent 会把刚按 Home 弹出的搜索立刻关掉
+            showSettings = false
+            openFolderId = null
+            closeDrawer()
+            sidePanelMotion.snapTo(0f)
+            if (pagerState.currentPage != 1) pagerState.scrollToPage(1)
+            return@LaunchedEffect
+        }
         when {
-            pagerState.currentPage == 0 -> {
-                showSearch = false
-                closeDrawer()
-                pagerState.animateScrollToPage(1)
-            }
-
+            openFolderId != null -> openFolderId = null
+            isDrawerOpen -> closeDrawer()
+            sidePanelVisible -> closeSidePanel()
+            showSettings -> showSettings = false
             showSearch -> showSearch = false
-
-            drawerProgress() > 0.01f -> closeDrawer()
-
+            pagerState.currentPage != 1 -> pagerState.animateScrollToPage(1)
             else -> openSearch()
         }
+    }
+
+    // 切到 -1 屏、拉抽屉时侧边栏立即收起
+    LaunchedEffect(pagerState.currentPage) {
+        if (pagerState.currentPage != 1) sidePanelMotion.snapTo(0f)
     }
 
     AutoSyncEffect(controller)
@@ -305,6 +366,7 @@ private fun LauncherRoot(controller: LauncherController) {
         drawerDrag.end()
         // 展开落定（currentValue 更新）时立刻预热剩余分类页，此时用户还没开始横滑
         drawerPrewarmPages = isDrawerOpen
+        if (isDrawerOpen) sidePanelMotion.snapTo(0f)
     }
 
     if (showSettings) {
@@ -336,6 +398,8 @@ private fun LauncherRoot(controller: LauncherController) {
     }
     // 抽屉展开时返回键优先收起抽屉
     BackHandler(enabled = isDrawerOpen) { closeDrawer() }
+    // 侧边栏露出时返回键先收侧边栏
+    BackHandler(enabled = sidePanelVisible) { closeSidePanel() }
 
     // 壁纸模糊进度：主屏 0、-1 屏 1、抽屉展开时 1（拖应用回桌面时不模糊）
     fun backdropProgress(): Float {
@@ -347,9 +411,20 @@ private fun LauncherRoot(controller: LauncherController) {
     }
 
     Box(Modifier.fillMaxSize()) {
-        // 静态壁纸：原图 + 两级预模糊，按进度只做透明度混合，不再每帧跑系统模糊
-        WallpaperBackdrop(controller.wallpaperLayers) { backdropProgress() }
         BoxWithConstraints(Modifier.fillMaxSize()) {
+        // 侧边栏宽度严格按示例图比例：103 / 464 ≈ 0.222
+        val sidePanelWidthPx = constraints.maxWidth * SIDE_PANEL_WIDTH_RATIO
+        // 壁纸和主页面内容是同一层，左滑时一起左移，右缘让出侧边栏
+        Box(
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    translationX = -sidePanelMotion.progress * sidePanelWidthPx
+                }
+        ) {
+            // 静态壁纸：原图 + 两级预模糊，按进度只做透明度混合，不再每帧跑系统模糊
+            WallpaperBackdrop(controller.wallpaperLayers) { backdropProgress() }
+        }
         val headerPx = with(density) { HeaderHeight.roundToPx() }
         val statusTopPx = WindowInsets.statusBars.getTop(density)
         val navBottomPx = WindowInsets.navigationBars.getBottom(density)
@@ -358,6 +433,9 @@ private fun LauncherRoot(controller: LauncherController) {
         val cellW = constraints.maxWidth / DesktopGrid.COLS
         val cellH = ((contentH - headerPx).coerceAtLeast(DesktopGrid.ROWS)) /
             DesktopGrid.ROWS
+        LaunchedEffect(sidePanelWidthPx) {
+            sidePanelMotion.updateWidth(sidePanelWidthPx)
+        }
 
         // 抽屉尺寸直接用布局尺寸算，不必等抽屉自身完成测量
         LaunchedEffect(constraints.maxHeight, statusTopPx) {
@@ -365,6 +443,21 @@ private fun LauncherRoot(controller: LauncherController) {
             if (h > 1f) drawerMotion.updateHeight(h)
         }
 
+        // 侧边栏手势挂在外层：完全展开后页面区上面还有透明点击层，
+        // 滑动必须先在这里被接住，否则收不回去
+        Box(
+            Modifier
+                .fillMaxSize()
+                .sidePanelDragGesture(
+                    state = sidePanelMotion,
+                    // 只在主屏、无搜索/抽屉时接横向手势；-1 屏留给 pager
+                    enabled = pagerState.currentPage == 1 &&
+                        drawerMotion.heightPx > 1f &&
+                        !showSearch &&
+                        !isDrawerOpen,
+                    flingVelocityPx = minFlingVelocityPx,
+                )
+        ) {
         // 整个页面区域都能上滑拉起抽屉；上滑位移大于横滑位移才算抽屉，其余交给 pager。
         // 抽屉升起时主屏内容按比例淡出，玻璃板只透出模糊壁纸；
         // 从抽屉里拖应用回桌面时恢复显示，方便看清落点
@@ -403,26 +496,19 @@ private fun LauncherRoot(controller: LauncherController) {
                     Box(
                         Modifier
                             .fillMaxSize()
-                            // 主屏手势：左滑快速添加、下滑最近阅读、双击快速记账
-                            .quickAddSwipeGesture(
-                                enabled = mainPageGesturesEnabled,
-                                thresholdPx = quickAddSwipeThresholdPx,
-                                onTrigger = { controller.openNextTodoQuickAdd() },
-                            )
-                            .swipeDownShortcut(
-                                enabled = mainPageGesturesEnabled,
-                                thresholdPx = swipeDownThresholdPx,
-                                onTrigger = { controller.openLegadoLastRead() },
-                            )
-                            .doubleTapShortcut(
-                                enabled = mainPageGesturesEnabled,
-                                onDoubleTap = { controller.openDuckQuickBill() },
+                            // 主屏下滑展开通知栏
+                            .pullDownNotificationGesture(
+                                enabled = mainGesturesEnabled,
+                                thresholdPx = pullDownThresholdPx,
+                                onTrigger = { openNotificationShade() },
                             )
                             .graphicsLayer {
                                 val page = pagerState.currentPage +
                                     pagerState.currentPageOffsetFraction
                                 val away = (1f - page).coerceIn(0f, 1f)
-                                translationX = -away * size.width
+                                // 左滑露出右侧边栏时，主页面跟着手指整体左移
+                                translationX = -away * size.width -
+                                    sidePanelMotion.progress * sidePanelWidthPx
                                 alpha = 1f - away
                             }
                     ) {
@@ -437,6 +523,21 @@ private fun LauncherRoot(controller: LauncherController) {
                 }
             }
         }
+        }
+
+        // 右侧边栏盖在壁纸上、主页面内容层之上：颜色取自壁纸整体平均色
+        val panelColor = remember(controller.wallpaperLayers?.averageColor) {
+            sidePanelColor(controller.wallpaperLayers?.averageColor ?: Color(0xFF384F5B))
+        }
+        SidePanelReveal(
+            state = sidePanelMotion,
+            panelWidthPx = sidePanelWidthPx,
+            color = panelColor,
+            controller = controller,
+            modifier = Modifier.align(Alignment.CenterEnd),
+        )
+        // 完全展开后点主页面区域收起
+        SidePanelScrim(state = sidePanelMotion, onClose = { closeSidePanel() })
         }
 
         if (drawerComposed) {
@@ -504,8 +605,19 @@ private fun LauncherRoot(controller: LauncherController) {
             }
         }
 
-        // 搜索页最后组合，保证盖在抽屉、文件夹和拖拽浮层之上
-        if (showSearch) {
+        // 搜索页最后组合，保证盖在抽屉、文件夹和拖拽浮层之上。
+        // 弹出：从上方落下 + 淡入；收起：反向滑出，和主内容淡出同步
+        AnimatedVisibility(
+            visible = showSearch,
+            enter = fadeIn(tween(160)) + slideInVertically(
+                animationSpec = tween(280, easing = FastOutSlowInEasing),
+                initialOffsetY = { -it / 3 },
+            ),
+            exit = fadeOut(tween(140)) + slideOutVertically(
+                animationSpec = tween(200, easing = FastOutSlowInEasing),
+                targetOffsetY = { -it / 3 },
+            ),
+        ) {
             AppSearchOverlay(
                 controller = controller,
                 focusTick = searchFocusTick,
@@ -591,125 +703,6 @@ private fun DrawerDragOverlay(
 }
 
 /**
- * 主界面左滑 → 打开 NextTodo「快速添加」。
- *
- * 只旁听、不消费事件：pager 的右滑翻页和抽屉的上滑都保持原样，
- * 左滑到尽头时 pager 的回弹也照常。松手时位移超过阈值才触发。
- *
- * [enabled] 必须在 composition 里算好：pointer 事件分发（Final pass）中
- * 不能同步读 Compose snapshot 状态，否则会和重组抢快照锁，主线程卡死。
- */
-private fun Modifier.quickAddSwipeGesture(
-    enabled: Boolean,
-    thresholdPx: Float,
-    onTrigger: () -> Unit,
-): Modifier = pointerInput(enabled, thresholdPx) {
-    if (!enabled) return@pointerInput
-    awaitEachGesture {
-        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Final)
-        val touchSlop = viewConfiguration.touchSlop
-        var horizontal = true
-        while (true) {
-            val event = awaitPointerEvent(PointerEventPass.Final)
-            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-            val dxTotal = change.position.x - down.position.x
-            val dyTotal = change.position.y - down.position.y
-            if (!change.pressed) {
-                if (horizontal && dxTotal <= -thresholdPx) onTrigger()
-                break
-            }
-            if (abs(dyTotal) > abs(dxTotal) + touchSlop) horizontal = false
-        }
-    }
-}
-
-/**
- * 主界面下滑 → 打开阅读R「最后阅读」。
- *
- * 与左滑一样只旁听不消费：上滑拉抽屉、横滑翻页都保持原样；
- * 手指向下位移超过阈值、松手时触发。竖向位移明显大于横向才算下滑。
- */
-private fun Modifier.swipeDownShortcut(
-    enabled: Boolean,
-    thresholdPx: Float,
-    onTrigger: () -> Unit,
-): Modifier = pointerInput(enabled, thresholdPx) {
-    if (!enabled) return@pointerInput
-    awaitEachGesture {
-        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Final)
-        val touchSlop = viewConfiguration.touchSlop
-        var vertical = true
-        while (true) {
-            val event = awaitPointerEvent(PointerEventPass.Final)
-            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-            val dxTotal = change.position.x - down.position.x
-            val dyTotal = change.position.y - down.position.y
-            if (!change.pressed) {
-                if (vertical && dyTotal >= thresholdPx) onTrigger()
-                break
-            }
-            if (abs(dxTotal) > abs(dyTotal) + touchSlop) vertical = false
-        }
-    }
-}
-
-/**
- * 主界面双击 → 打开记账鸭「快速记账」。
- *
- * 不消费事件；被子元素（图标/文件夹）处理掉的点击不计入双击，
- * 所以双击只在空白壁纸区域生效。仍未抬起或发生拖动的手势也直接丢弃。
- */
-private fun Modifier.doubleTapShortcut(
-    enabled: Boolean,
-    onDoubleTap: () -> Unit,
-): Modifier = pointerInput(enabled) {
-    if (!enabled) return@pointerInput
-    var lastTapAt = 0L
-    var lastTapX = 0f
-    var lastTapY = 0f
-    awaitEachGesture {
-        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Final)
-        val touchSlop = viewConfiguration.touchSlop
-        var moved = false
-        var upTime = 0L
-        var upX = 0f
-        var upY = 0f
-        var upConsumed = false
-        while (true) {
-            val event = awaitPointerEvent(PointerEventPass.Final)
-            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-            if (!change.pressed) {
-                upTime = change.uptimeMillis
-                upX = change.position.x
-                upY = change.position.y
-                upConsumed = change.isConsumed
-                break
-            }
-            if ((change.position - down.position).getDistance() > touchSlop) moved = true
-        }
-        // 拖动，或这一下已被图标/文件夹消费：不参与双击判定
-        if (moved || upConsumed || upTime == 0L) {
-            lastTapAt = 0L
-            return@awaitEachGesture
-        }
-        // 第二次按下与第一次抬手的间隔，和系统 detectTapGestures 的窗口一致
-        val elapsed = down.uptimeMillis - lastTapAt
-        val isDoubleTap = lastTapAt != 0L &&
-            elapsed in viewConfiguration.doubleTapMinTimeMillis..
-                viewConfiguration.doubleTapTimeoutMillis &&
-            Offset(upX - lastTapX, upY - lastTapY).getDistance() <= touchSlop * 2
-        if (isDoubleTap) {
-            lastTapAt = 0L
-            onDoubleTap()
-        } else {
-            lastTapAt = upTime
-            lastTapX = upX
-            lastTapY = upY
-        }
-    }
-}
-
-/**
  * 静态壁纸背景：原图打底，两级预模糊按进度叠透明度。
  * 全部是位图绘制，没有每帧模糊；并且只画当下需要的 1~2 层，
  * 抽屉全开时只画一张重模糊图，避免无意义的全屏混合。
@@ -787,18 +780,14 @@ fun DashboardPage(
             .padding(24.dp)
     ) {
         Column(Modifier.fillMaxSize()) {
-            // 顶部一排：时钟在左，天气在右上角；固定行高让两张卡等高
+            // 顶部天气卡：保持原来的小组件尺寸，留在右上角
             Row(
                 Modifier
                     .fillMaxWidth()
                     .height(150.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                DashboardClock(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight(),
-                )
+                Spacer(Modifier.weight(1f))
                 DashboardWeatherCard(
                     weather = controller.weather,
                     modifier = Modifier
@@ -883,6 +872,39 @@ private fun DashboardWidget(
                         ?.updateAppWidgetSize(null, widthDp, heightDp, widthDp, heightDp)
                 },
             )
+        }
+    }
+}
+
+/**
+ * 主界面下滑 → 展开系统通知栏。
+ *
+ * 只旁听、不消费事件：上滑拉抽屉、横滑翻页 / 侧边栏都保持原样；
+ * 手指向下位移超过阈值、松手时触发。竖向位移明显大于横向才算下滑。
+ *
+ * [enabled] 必须在 composition 里算好：pointer 事件分发（Final pass）中
+ * 不能同步读 Compose snapshot 状态，否则会和重组抢快照锁，主线程卡死。
+ */
+private fun Modifier.pullDownNotificationGesture(
+    enabled: Boolean,
+    thresholdPx: Float,
+    onTrigger: () -> Unit,
+): Modifier = pointerInput(enabled, thresholdPx) {
+    if (!enabled) return@pointerInput
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Final)
+        val touchSlop = viewConfiguration.touchSlop
+        var vertical = true
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Final)
+            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+            val dxTotal = change.position.x - down.position.x
+            val dyTotal = change.position.y - down.position.y
+            if (!change.pressed) {
+                if (vertical && dyTotal >= thresholdPx) onTrigger()
+                break
+            }
+            if (abs(dxTotal) > abs(dyTotal) + touchSlop) vertical = false
         }
     }
 }

@@ -20,6 +20,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.graphics.drawable.toBitmap
@@ -151,24 +152,19 @@ class LauncherController(context: Context) {
     var homePage by mutableStateOf(store.savedHomePage() ?: DesktopGrid.emptyPage())
         private set
 
-    /** 启动器可见时按主页键的次数；Compose 据此在主屏/搜索/-1 屏之间切换。 */
-    var searchRequest by mutableIntStateOf(0)
+    /** 主页键事件计数；[homeEventVisible] 表示按键时启动器是否已在前台。 */
+    var homeEvent by mutableIntStateOf(0)
         private set
-
-    /** 从其他应用按主页键回到启动器的次数：只回主屏，不弹搜索。 */
-    var homeReturn by mutableIntStateOf(0)
+    var homeEventVisible by mutableStateOf(false)
         private set
 
     /** 启动器失去前台时要求丢弃搜索状态。 */
     var dismissSearch by mutableIntStateOf(0)
         private set
 
-    fun requestSearch() {
-        searchRequest++
-    }
-
-    fun requestHomeReturn() {
-        homeReturn++
+    fun requestHome(visible: Boolean) {
+        homeEventVisible = visible
+        homeEvent++
     }
 
     fun requestSearchDismiss() {
@@ -225,6 +221,8 @@ class LauncherController(context: Context) {
         val heavy: ImageBitmap,
         /** 壁纸平均感知明度（0=纯黑，1=纯白），决定前景用白字还是黑字。 */
         val averageBrightness: Float,
+        /** 壁纸整体平均色，右侧边栏按它取色。 */
+        val averageColor: Color,
     )
 
     var wallpaperLayers by mutableStateOf<WallpaperLayers?>(null)
@@ -262,26 +260,45 @@ class LauncherController(context: Context) {
         val sw = (sharp.width / 3).coerceAtLeast(1)
         val sh = (sharp.height / 3).coerceAtLeast(1)
         val small = Bitmap.createScaledBitmap(sharp, sw, sh, true)
+        val sample = sampleAverage(sharp)
         return WallpaperLayers(
             sharp = sharp.asImageBitmap(),
             medium = blurBitmap(small, 6).asImageBitmap(),
             heavy = blurBitmap(small, 20).asImageBitmap(),
-            averageBrightness = averageBrightness(sharp),
+            averageBrightness = sample.brightness,
+            averageColor = sample.color,
         )
     }
 
-    /** 缩小到 16×16 后取感知明度平均，避免逐像素扫整张原图。 */
-    private fun averageBrightness(src: Bitmap): Float {
+    private data class WallpaperSample(val brightness: Float, val color: Color)
+
+    /** 缩小到 16×16 后取平均，避免逐像素扫整张原图。 */
+    private fun sampleAverage(src: Bitmap): WallpaperSample {
         val scaled = Bitmap.createScaledBitmap(src, 16, 16, true)
         val pixels = IntArray(16 * 16)
         scaled.getPixels(pixels, 0, 16, 0, 0, 16, 16)
         var sum = 0f
+        var r = 0
+        var g = 0
+        var b = 0
         for (p in pixels) {
-            sum += (0.299f * android.graphics.Color.red(p) +
-                0.587f * android.graphics.Color.green(p) +
-                0.114f * android.graphics.Color.blue(p)) / 255f
+            val pr = android.graphics.Color.red(p)
+            val pg = android.graphics.Color.green(p)
+            val pb = android.graphics.Color.blue(p)
+            sum += (0.299f * pr + 0.587f * pg + 0.114f * pb) / 255f
+            r += pr
+            g += pg
+            b += pb
         }
-        return sum / pixels.size
+        val n = pixels.size
+        return WallpaperSample(
+            brightness = sum / n,
+            color = Color(
+                red = r / (n * 255f),
+                green = g / (n * 255f),
+                blue = b / (n * 255f),
+            ),
+        )
     }
 
     /** 三次可分离盒式模糊近似高斯；只在小图上跑一次。 */
@@ -453,6 +470,35 @@ class LauncherController(context: Context) {
                 )
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
+    }
+
+    /** 侧边栏快捷方式：直接启动已安装应用的桌面入口。 */
+    fun openApp(packageName: String) {
+        val launch = runCatching {
+            appContext.packageManager.getLaunchIntentForPackage(packageName)
+        }.getOrNull() ?: return
+        runCatching {
+            appContext.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
+
+    /**
+     * 侧边栏「淘宝万能组件」：复刻淘宝万能小组件（我的驿站）的点击事件。
+     *
+     * 小组件点击会用 ACTION_VIEW 打开淘宝内置的菜鸟驿站 H5；目标 TMSActivity
+     * 不导出，所以这里只把 URL 交给淘宝包，由它自己路由进容器页，
+     * 失败则退回只打开淘宝。
+     */
+    fun openTaobaoStation() {
+        val url = "https://pages-fast.m.taobao.com/wow/z/uniapp/1100731/" +
+            "last-mile-fe/m-end-pickup-platform/home" +
+            "?x-ssr=true&source=WIDGET&forceThemis=true&skeleton=true&scene=7" +
+            "&forbidRefineType=homepage&surge_ssr=true&afcflow=unkown&isNeedHome=0&_afc_link=1"
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            .setPackage(TAOBAO_PACKAGE)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (runCatching { appContext.startActivity(intent) }.isSuccess) return
+        openApp(TAOBAO_PACKAGE)
     }
 
     /**
@@ -896,11 +942,17 @@ class LauncherController(context: Context) {
         scope.cancel()
     }
 
-    private companion object {
+    companion object {
         const val NETEASE_PACKAGE = "com.netease.cloudmusic"
         const val NEXT_TODO_PACKAGE = "cn.juniexd.nexttodo"
         const val DUCK_PACKAGE = "com.denglin.duck"
         const val LEGADO_PACKAGE = "io.legado.app.refgd"
+        const val QQ_PACKAGE = "com.tencent.mobileqq"
+        const val WECHAT_PACKAGE = "com.tencent.mm"
+        const val ALIPAY_PACKAGE = "com.eg.android.AlipayGphone"
+        const val NULLGRAM_PACKAGE = "top.qwq2333.nullgram"
+        const val PINDUODUO_PACKAGE = "com.xunmeng.pinduoduo"
+        const val TAOBAO_PACKAGE = "com.taobao.taobao"
         const val MAX_COMMON_APPS = 42
         const val SELF_LAUNCH_SCORE = 60_000L
     }

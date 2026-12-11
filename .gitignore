@@ -14,6 +14,8 @@ app/build/
 
 # 本地截图（含个人桌面/壁纸）
 *.png
+# 侧栏品牌图标是随源码提交的 drawable 位图，不是本地截图
+!app/src/main/res/drawable-xxhdpi/ic_side_*.png
 
 # Claude Code 本地会话
 .claude/
